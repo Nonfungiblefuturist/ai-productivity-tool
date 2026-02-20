@@ -1,171 +1,310 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Plus, Trash2, Check, Sparkles, Play, Pause, RotateCcw } from "lucide-react";
+import { Plus, Check, Target, Sparkles, ArrowRight, Calendar } from "lucide-react";
+import { Task, DailyFocus, getTodaysDate, calculateTaskScore, getDeadlineProximity } from "@/lib/types";
+import { loadTasks, saveTasks, loadDailyFocus, saveDailyFocus } from "@/lib/storage";
+import { ErrorBoundary } from "@/components/error-boundary";
+import { DemoBadge } from "@/components/demo-badge";
 
-interface Task {
-  id: string;
-  title: string;
-  priority: "high" | "medium" | "low";
-  completed: boolean;
-}
-
-export default function Home() {
-  const [activeTab, setActiveTab] = useState<"tasks" | "schedule" | "focus">("tasks");
+function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [newTask, setNewTask] = useState("");
-  const [newPriority, setNewPriority] = useState<"high" | "medium" | "low">("medium");
-  const [focusTime, setFocusTime] = useState(25 * 60);
-  const [isFocusActive, setIsFocusActive] = useState(false);
+  const [dailyFocus, setDailyFocus] = useState<DailyFocus | null>(null);
+  const [showAddTask, setShowAddTask] = useState(false);
+  const [newTask, setNewTask] = useState({ name: "", priority: 2, deadline: "", impact: 2 });
+  const [isLoaded, setIsLoaded] = useState(false);
 
+  // Load data on mount
   useEffect(() => {
-    const saved = localStorage.getItem("apt-tasks");
-    if (saved) setTasks(JSON.parse(saved));
+    const loadedTasks = loadTasks();
+    const loadedDailyFocus = loadDailyFocus();
+    setTasks(loadedTasks);
+    setDailyFocus(loadedDailyFocus);
+    setIsLoaded(true);
   }, []);
 
+  // Save tasks when they change
   useEffect(() => {
-    localStorage.setItem("apt-tasks", JSON.stringify(tasks));
-  }, [tasks]);
+    if (isLoaded) saveTasks(tasks);
+  }, [tasks, isLoaded]);
 
+  // Save daily focus when it changes
   useEffect(() => {
-    if (!isFocusActive || focusTime <= 0) return;
-    const interval = setInterval(() => setFocusTime(t => t - 1), 1000);
-    return () => clearInterval(interval);
-  }, [isFocusActive, focusTime]);
+    if (isLoaded && dailyFocus) saveDailyFocus(dailyFocus);
+  }, [dailyFocus, isLoaded]);
+
+  // Select today's focus if needed
+  useEffect(() => {
+    if (!isLoaded) return;
+    
+    const today = getTodaysDate();
+    
+    // Check if we need to select a new focus
+    const needsNewFocus = !dailyFocus || 
+      dailyFocus.date !== today || 
+      (dailyFocus.selectedTaskId && !tasks.find(t => t.id === dailyFocus.selectedTaskId && t.status === "todo"));
+    
+    if (needsNewFocus) {
+      selectTodaysFocus();
+    }
+  }, [tasks, dailyFocus, isLoaded]);
+
+  const selectTodaysFocus = () => {
+    const today = getTodaysDate();
+    const incompleteTasks = tasks.filter(t => t.status === "todo");
+    
+    if (incompleteTasks.length === 0) {
+      setDailyFocus({ date: today, selectedTaskId: null, completed: false });
+      return;
+    }
+
+    // Calculate scores for all incomplete tasks
+    const tasksWithScores = incompleteTasks.map(task => ({
+      task,
+      score: calculateTaskScore(task)
+    }));
+
+    // Sort by score (descending), then by deadline (ascending for ties)
+    tasksWithScores.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      // Tie-breaker: earliest deadline
+      if (!a.task.deadline) return 1;
+      if (!b.task.deadline) return -1;
+      return new Date(a.task.deadline).getTime() - new Date(b.task.deadline).getTime();
+    });
+
+    const selectedTask = tasksWithScores[0]?.task;
+    setDailyFocus({
+      date: today,
+      selectedTaskId: selectedTask?.id || null,
+      completed: false
+    });
+  };
 
   const addTask = () => {
-    if (!newTask.trim()) return;
-    setTasks([...tasks, { id: Date.now().toString(), title: newTask, priority: newPriority, completed: false }]);
-    setNewTask("");
+    if (!newTask.name.trim()) return;
+    
+    const task: Task = {
+      id: Date.now().toString(),
+      name: newTask.name.trim(),
+      priority: newTask.priority as 1 | 2 | 3,
+      deadline: newTask.deadline || null,
+      impact: newTask.impact as 1 | 2 | 3,
+      status: "todo"
+    };
+    
+    setTasks([...tasks, task]);
+    setNewTask({ name: "", priority: 2, deadline: "", impact: 2 });
+    setShowAddTask(false);
   };
 
-  const toggleTask = (id: string) => {
-    setTasks(tasks.map(t => t.id === id ? { ...t, completed: !t.completed } : t));
+  const completeTask = () => {
+    if (!dailyFocus?.selectedTaskId) return;
+    
+    setTasks(tasks.map(t => 
+      t.id === dailyFocus.selectedTaskId ? { ...t, status: "done" } : t
+    ));
+    
+    setDailyFocus({ ...dailyFocus, completed: true });
+    // New focus will be selected by the useEffect
   };
 
-  const deleteTask = (id: string) => setTasks(tasks.filter(t => t.id !== id));
-
-  const prioritize = () => {
-    const weight = { high: 3, medium: 2, low: 1 };
-    setTasks([...tasks].sort((a, b) => {
-      if (a.completed !== b.completed) return a.completed ? 1 : -1;
-      return weight[b.priority] - weight[a.priority];
-    }));
+  const getTodaysFocusTask = (): Task | null => {
+    if (!dailyFocus?.selectedTaskId) return null;
+    return tasks.find(t => t.id === dailyFocus.selectedTaskId) || null;
   };
 
-  const formatTime = (s: number) => `${Math.floor(s / 60).toString().padStart(2, "0")}:${(s % 60).toString().padStart(2, "0")}`;
+  const getContextMessage = (task: Task): string => {
+    const proximity = getDeadlineProximity(task.deadline);
+    const priorityLabels = { 1: "Low", 2: "Medium", 3: "High" };
+    
+    if (proximity === 3) return `Due today or overdue. ${priorityLabels[task.priority]} priority.`;
+    if (proximity === 2) return `Due in 1-2 days. ${priorityLabels[task.priority]} priority.`;
+    if (proximity === 1) return `Due in 3-7 days. ${priorityLabels[task.priority]} priority.`;
+    return `${priorityLabels[task.priority]} priority task. Take your time.`;
+  };
 
-  const hours = Array.from({ length: 10 }, (_, i) => i + 8);
+  const todaysTask = getTodaysFocusTask();
+  const hasTasks = tasks.length > 0;
+  const allCompleted = hasTasks && tasks.every(t => t.status === "done");
+
+  if (!isLoaded) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="animate-pulse text-slate-400">Loading...</div>
+      </div>
+    );
+  }
 
   return (
     <main className="min-h-screen p-4 md:p-8">
-      <div className="max-w-4xl mx-auto">
-        <div className="mb-8">
-          <h1 className="text-4xl font-bold text-slate-900 mb-2">AI Productivity</h1>
-          <p className="text-slate-600">Smart task management with AI prioritization</p>
+      <div className="max-w-xl mx-auto">
+        {/* Header */}
+        <div className="mb-8 text-center">
+          <h1 className="text-3xl md:text-4xl font-bold text-slate-900 mb-2">Today's Focus</h1>
+          <p className="text-slate-500">One task. One focus. No decisions.</p>
         </div>
 
-        <div className="flex gap-2 mb-6 bg-white p-1 rounded-lg shadow-sm border">
-          {["tasks", "schedule", "focus"].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab as any)}
-              className={`flex-1 px-4 py-2 rounded-md capitalize transition-all ${activeTab === tab ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
-            >
-              {tab}
-            </button>
-          ))}
+        {/* Demo Badge */}
+        <DemoBadge />
+
+        {/* Today's Focus Card */}
+        <div className="bg-white rounded-2xl shadow-sm border p-6 md:p-8 mb-6">
+          {!hasTasks ? (
+            <div className="text-center py-8">
+              <Target className="w-12 h-12 text-slate-300 mx-auto mb-4" />
+              <p className="text-slate-500 mb-2">No tasks yet.</p>
+              <p className="text-sm text-slate-400">Add one to generate Today's Focus.</p>
+            </div>
+          ) : allCompleted ? (
+            <div className="text-center py-8">
+              <Check className="w-12 h-12 text-green-500 mx-auto mb-4" />
+              <p className="text-slate-900 font-medium mb-2">You're clear today.</p>
+              <p className="text-sm text-slate-400">Add something new or take the win.</p>
+            </div>
+          ) : !todaysTask ? (
+            <div className="text-center py-8">
+              <Sparkles className="w-12 h-12 text-amber-400 mx-auto mb-4" />
+              <p className="text-slate-500">Selecting your focus...</p>
+            </div>
+          ) : (
+            <div className="text-center">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-amber-700 text-sm font-medium mb-6">
+                <Target className="w-4 h-4" />
+                Today's Focus
+              </div>
+              
+              <h2 className="text-2xl md:text-3xl font-bold text-slate-900 mb-4 leading-tight">
+                {todaysTask.name}
+              </h2>
+              
+              <div className="bg-slate-50 rounded-lg p-4 mb-6">
+                <p className="text-sm text-slate-500 uppercase tracking-wide mb-1">Why this matters</p>
+                <p className="text-slate-700">{getContextMessage(todaysTask)}</p>
+              </div>
+
+              <button
+                onClick={completeTask}
+                className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-slate-900 text-white rounded-xl font-medium hover:bg-slate-800 transition-all active:scale-[0.98]"
+              >
+                <Check className="w-5 h-5" />
+                Mark Complete
+              </button>
+            </div>
+          )}
         </div>
 
-        {activeTab === "tasks" && (
-          <div className="space-y-4">
-            <div className="bg-white rounded-xl shadow-sm border p-4">
-              <div className="flex gap-3 flex-wrap">
+        {/* Add Task Button */}
+        {!showAddTask && (
+          <button
+            onClick={() => setShowAddTask(true)}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-slate-300 text-slate-500 rounded-xl hover:border-slate-400 hover:text-slate-700 transition-all"
+          >
+            <Plus className="w-5 h-5" />
+            Add Task
+          </button>
+        )}
+
+        {/* Add Task Form */}
+        {showAddTask && (
+          <div className="bg-white rounded-xl shadow-sm border p-6">
+            <h3 className="font-semibold text-slate-900 mb-4">Add New Task</h3>
+            
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Task name</label>
                 <input
                   type="text"
-                  value={newTask}
-                  onChange={(e) => setNewTask(e.target.value)}
+                  value={newTask.name}
+                  onChange={(e) => setNewTask({ ...newTask, name: e.target.value })}
                   onKeyPress={(e) => e.key === "Enter" && addTask()}
-                  placeholder="Add a new task..."
-                  className="flex-1 min-w-[200px] px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  placeholder="What needs to be done?"
+                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  autoFocus
                 />
-                <select
-                  value={newPriority}
-                  onChange={(e) => setNewPriority(e.target.value as any)}
-                  className="px-4 py-2 border rounded-lg"
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Priority</label>
+                  <select
+                    value={newTask.priority}
+                    onChange={(e) => setNewTask({ ...newTask, priority: Number(e.target.value) })}
+                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  >
+                    <option value={3}>High (3x)</option>
+                    <option value={2}>Medium (2x)</option>
+                    <option value={1}>Low (1x)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Impact</label>
+                  <select
+                    value={newTask.impact}
+                    onChange={(e) => setNewTask({ ...newTask, impact: Number(e.target.value) })}
+                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  >
+                    <option value={3}>High</option>
+                    <option value={2}>Medium</option>
+                    <option value={1}>Low</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  <span className="flex items-center gap-1">
+                    <Calendar className="w-4 h-4" />
+                    Deadline (optional)
+                  </span>
+                </label>
+                <input
+                  type="date"
+                  value={newTask.deadline}
+                  onChange={(e) => setNewTask({ ...newTask, deadline: e.target.value })}
+                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => setShowAddTask(false)}
+                  className="flex-1 px-4 py-2 border rounded-lg text-slate-600 hover:bg-slate-50"
                 >
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
-                </select>
-                <button onClick={addTask} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-lg hover:bg-slate-800">
-                  <Plus size={18} /> Add
+                  Cancel
+                </button>
+                <button
+                  onClick={addTask}
+                  disabled={!newTask.name.trim()}
+                  className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  Add Task
                 </button>
               </div>
             </div>
-
-            {tasks.length > 0 && (
-              <button onClick={prioritize} className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-violet-600 to-purple-600 text-white rounded-lg">
-                <Sparkles size={18} /> AI Prioritize
-              </button>
-            )}
-
-            <div className="space-y-2">
-              {tasks.length === 0 ? (
-                <div className="text-center py-12 text-slate-400">No tasks yet. Add one above!</div>
-              ) : (
-                tasks.map((task) => (
-                  <div key={task.id} className={`flex items-center gap-3 p-4 bg-white rounded-lg border ${task.completed ? "opacity-60" : ""}`}>
-                    <button
-                      onClick={() => toggleTask(task.id)}
-                      className={`w-6 h-6 rounded-full border-2 flex items-center justify-center ${task.completed ? "bg-green-500 border-green-500 text-white" : "border-slate-300"}`}
-                    >
-                      {task.completed && <Check size={14} />}
-                    </button>
-                    <span className={`flex-1 ${task.completed ? "line-through text-slate-400" : ""}`}>{task.title}</span>
-                    <span className={`px-2 py-1 text-xs rounded-full ${task.priority === "high" ? "bg-red-100 text-red-700" : task.priority === "medium" ? "bg-yellow-100 text-yellow-700" : "bg-green-100 text-green-700"}`}>
-                      {task.priority}
-                    </span>
-                    <button onClick={() => deleteTask(task.id)} className="p-2 text-slate-400 hover:text-red-500">
-                      <Trash2 size={18} />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
           </div>
         )}
 
-        {activeTab === "schedule" && (
-          <div className="bg-white rounded-xl shadow-sm border p-6">
-            <h2 className="text-xl font-semibold mb-4">Time Blocks</h2>
-            <div className="space-y-2">
-              {hours.map((hour) => (
-                <div key={hour} className="flex items-center gap-4 p-3 rounded-lg border bg-slate-50">
-                  <span className="w-16 text-sm font-medium text-slate-600">{hour}:00</span>
-                  <span className="flex-1 text-slate-400 text-sm">Click to add block</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {activeTab === "focus" && (
-          <div className="bg-white rounded-xl shadow-sm border p-8 text-center">
-            <h2 className="text-xl font-semibold mb-6">Focus Mode</h2>
-            <div className="text-6xl font-bold text-slate-900 mb-4 font-mono">{formatTime(focusTime)}</div>
-            <div className="flex justify-center gap-4">
-              <button onClick={() => setIsFocusActive(!isFocusActive)} className="flex items-center gap-2 px-6 py-3 bg-slate-900 text-white rounded-lg">
-                {isFocusActive ? <Pause size={20} /> : <Play size={20} />}
-                {isFocusActive ? "Pause" : "Start"}
-              </button>
-              <button onClick={() => { setIsFocusActive(false); setFocusTime(25 * 60); }} className="flex items-center gap-2 px-6 py-3 bg-slate-100 text-slate-700 rounded-lg">
-                <RotateCcw size={20} /> Reset
-              </button>
+        {/* Task List Summary */}
+        {hasTasks && (
+          <div className="mt-6 pt-6 border-t border-slate-200">
+            <div className="flex items-center justify-between text-sm text-slate-500">
+              <span>{tasks.filter(t => t.status === "todo").length} remaining</span>
+              <span>{tasks.filter(t => t.status === "done").length} completed</span>
             </div>
           </div>
         )}
       </div>
     </main>
+  );
+}
+
+export default function Home() {
+  return (
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   );
 }

@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AI Productivity Tool",
-  description: "Smart task manager with AI prioritization",
+  title: "Creative Focus OS",
+  description: "Your daily creative compass - One task. One focus. No decisions.",
 };
 
 export default function RootLayout({
